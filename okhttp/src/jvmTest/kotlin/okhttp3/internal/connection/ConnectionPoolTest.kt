@@ -21,6 +21,7 @@ import assertk.assertions.isEqualTo
 import assertk.assertions.isFalse
 import assertk.assertions.isNotEmpty
 import assertk.assertions.isTrue
+import java.util.concurrent.TimeUnit
 import okhttp3.ConnectionPool
 import okhttp3.FakeRoutePlanner
 import okhttp3.OkHttpClient
@@ -199,6 +200,49 @@ class ConnectionPoolTest {
       if (connection.socket().isClosed) continue // Evicted, so it can't be reused.
       assertThat(connection.noNewExchanges).isTrue()
     }
+  }
+
+  @Test fun reorderedCandidatesStillRequireEligibilityAndHealth() {
+    val reverseOrder =
+      ConnectionSelectionStrategy {
+        it
+          .asSequence()
+          .toList()
+          .asReversed()
+          .iterator()
+      }
+    val pool =
+      RealConnectionPool(
+        taskRunner = factory.taskRunner,
+        maxIdleConnections = 5,
+        keepAliveDuration = 5L,
+        timeUnit = TimeUnit.MINUTES,
+        connectionListener = ConnectionListener.NONE,
+        selectionStrategy = reverseOrder,
+      )
+    val client = OkHttpClient.Builder().connectionPool(ConnectionPool(pool)).build()
+    val call = client.newCall(Request(addressA.url)) as RealCall
+
+    // Visit these connections in reverse order. Only the first one added can carry this call.
+    val healthy = factory.newConnection(pool, routeA1)
+    val unhealthy = factory.newConnection(pool, routeA1)
+    unhealthy.socket().close()
+    factory.newConnection(pool, routeA1).noNewExchanges()
+    factory.newConnection(pool, routeB1)
+
+    val acquired =
+      pool.callAcquirePooledConnection(
+        doExtensiveHealthChecks = false,
+        address = addressA,
+        call = call,
+        routes = null,
+        requireMultiplexed = false,
+      )
+    assertThat(acquired).isEqualTo(healthy)
+    assertThat(unhealthy.noNewExchanges).isTrue()
+    assertThat(unhealthy.calls).isEmpty()
+    healthy.withLock { call.releaseConnectionNoEvents() }
+    pool.evictAll()
   }
 
   @Test fun interruptStopsThread() {

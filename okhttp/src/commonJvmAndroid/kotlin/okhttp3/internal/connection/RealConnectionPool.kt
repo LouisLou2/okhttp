@@ -41,6 +41,7 @@ class RealConnectionPool internal constructor(
   keepAliveDuration: Long,
   timeUnit: TimeUnit,
   internal val connectionListener: ConnectionListener,
+  private val selectionStrategy: ConnectionSelectionStrategy = ConnectionSelectionStrategy.INSERTION_ORDER,
 ) {
   internal val keepAliveDurationNs: Long = timeUnit.toNanos(keepAliveDuration)
 
@@ -88,7 +89,7 @@ class RealConnectionPool internal constructor(
     routes: List<Route>?,
     requireMultiplexed: Boolean,
   ): RealConnection? {
-    for (connection in connections) {
+    for (connection in selectionStrategy.order(connections.iterator())) {
       // In the first synchronized block, acquire the connection if it can satisfy this call.
       val acquired =
         connection.withLock {
